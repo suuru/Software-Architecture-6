@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Error Handling Demo</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background-color: #f5f5f5;
+    }
+    
+    @keyframes slideIn {
+      from {
+        transform: translateX(400px);
+        opacity: 0;
+      }
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, createContext, useContext } = React;
+
+    // ==================== ERROR TYPES ====================
+    const ErrorType = {
+      NETWORK: 'NETWORK_ERROR',
+      AUTHENTICATION: 'AUTH_ERROR',
+      AUTHORIZATION: 'FORBIDDEN_ERROR',
+      VALIDATION: 'VALIDATION_ERROR',
+      NOT_FOUND: 'NOT_FOUND_ERROR',
+      SERVER: 'SERVER_ERROR',
+      TIMEOUT: 'TIMEOUT_ERROR',
+      UNKNOWN: 'UNKNOWN_ERROR'
+    };
+
+    class ApiError extends Error {
+      constructor(message, type, statusCode, originalError, details) {
+        super(message);
+        this.name = 'ApiError';
+        this.type = type;
+        this.statusCode = statusCode;
+        this.originalError = originalError;
+        this.details = details;
+        this.timestamp = new Date().toISOString();
+      }
+    }
+
+    // ==================== ERROR HANDLER ====================
+    function getErrorType(statusCode) {
+      if (!statusCode) return ErrorType.NETWORK;
+      if (statusCode >= 500) return ErrorType.SERVER;
+      if (statusCode === 401) return ErrorType.AUTHENTICATION;
+      if (statusCode === 403) return ErrorType.AUTHORIZATION;
+      if (statusCode === 404) return ErrorType.NOT_FOUND;
+      if (statusCode === 422 || statusCode === 400) return ErrorType.VALIDATION;
+      return ErrorType.UNKNOWN;
+    }
+
+    function getUserMessage(errorType, serverMessage) {
+      if (serverMessage && typeof serverMessage === 'string' && serverMessage.length < 200) {
+        return serverMessage;
+      }
+
+      const messages = {
+        [ErrorType.NETWORK]: 'Unable to connect. Please check your internet connection.',
+        [ErrorType.AUTHENTICATION]: 'Your session has expired. Please log in again.',
+        [ErrorType.AUTHORIZATION]: 'You don\'t have permission to perform this action.',
+        [ErrorType.NOT_FOUND]: 'The requested resource was not found.',
+        [ErrorType.VALIDATION]: 'Please check your input and try again.',
+        [ErrorType.SERVER]: 'Something went wrong on our end. Please try again later.',
+        [ErrorType.TIMEOUT]: 'The request took too long. Please try again.',
+        [ErrorType.UNKNOWN]: 'An unexpected error occurred. Please try again.'
+      };
+
+      return messages[errorType] || messages[ErrorType.UNKNOWN];
+    }
+
+    async function handleApiError(error, context = {}) {
+      let apiError;
+
+      if (!error.response) {
+        const errorType = error.code === 'ECONNABORTED' ? ErrorType.TIMEOUT : ErrorType.NETWORK;
+        apiError = new ApiError(
+          getUserMessage(errorType),
+          errorType,
+          null,
+          error,
+          { context }
+        );
+      } else {
+        const { status, data } = error.response;
+        const errorType = getErrorType(status);
+        
+        apiError = new ApiError(
+          getUserMessage(errorType, data?.message),
+          errorType,
+          status,
+          error,
+          {
+            ...context,
+            serverMessage: data?.message
+          }
+        );
+      }
+
+      console.error('API Error:', apiError);
+      return apiError;
+    }
+
+    function shouldShowToUser(apiError) {
+      return apiError.type !== ErrorType.AUTHENTICATION;
+    }
+
+    // ==================== TOAST CONTEXT ====================
+    const ToastContext = createContext(null);
+
+    function ToastProvider({ children }) {
+      const [toasts, setToasts] = useState([]);
+
+      const addToast = useCallback((message, type = 'info', duration = 5000) => {
+        const id = Date.now() + Math.random();
+        const toast = { id, message, type, duration };
+        
+        setToasts(prev => [...prev, toast]);
+
+        if (duration > 0) {
+          setTimeout(() => {
+            removeToast(id);
+          }, duration);
+        }
+
+        return id;
+      }, []);
+
+      const removeToast = useCallback((id) => {
+        setToasts(prev => prev.filter(toast => toast.id !== id));
+      }, []);
+
+      const showError = useCallback((message, duration) => {
+        return addToast(message, 'error', duration);
+      }, [addToast]);
+
+      const showSuccess = useCallback((message, duration) => {
+        return addToast(message, 'success', duration);
+      }, [addToast]);
+
+      return (
+        <ToastContext.Provider value={{ showError, showSuccess, removeToast }}>
+          {children}
+          <ToastContainer toasts={toasts} onRemove={removeToast} />
+        </ToastContext.Provider>
+      );
+    }
+
+    function useToast() {
+      const context = useContext(ToastContext);
+      if (!context) throw new Error('useToast must be used within ToastProvider');
+      return context;
+    }
+
+    function ToastContainer({ toasts, onRemove }) {
+      if (toasts.length === 0) return null;
+
+      return (
+        <div style={{
+          position: 'fixed',
+          top: '20px',
+          right: '20px',
+          zIndex: 9999,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '10px',
+          maxWidth: '400px'
+        }}>
+          {toasts.map(toast => (
+            <Toast key={toast.id} toast={toast} onRemove={() => onRemove(toast.id)} />
+          ))}
+        </div>
+      );
+    }
+
+    function Toast({ toast, onRemove }) {
+      const styles = {
+        error: { backgroundColor: '#dc3545', color: 'white', icon: '❌' },
+        success: { backgroundColor: '#28a745', color: 'white', icon: '✅' },
+        warning: { backgroundColor: '#ffc107', color: '#000', icon: '⚠️' },
+        info: { backgroundColor: '#17a2b8', color: 'white', icon: 'ℹ️' }
+      };
+
+      const style = styles[toast.type] || styles.info;
+
+      return (
+        <div style={{
+          backgroundColor: style.backgroundColor,
+          color: style.color,
+          padding: '16px',
+          borderRadius: '8px',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '12px',
+          animation: 'slideIn 0.3s ease-out',
+          minWidth: '300px'
+        }}>
+          <span style={{ fontSize: '20px' }}>{style.icon}</span>
+          <span style={{ flex: 1 }}>{toast.message}</span>
+          <button onClick={onRemove} style={{
+            background: 'transparent',
+            border: 'none',
+            color: style.color,
+            fontSize: '24px',
+            cursor: 'pointer'
+          }}>×</button>
+        </div>
+      );
+    }
+
+    // ==================== ERROR BOUNDARY ====================
+    class ErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { hasError: false, error: null };
+      }
+
+      static getDerivedStateFromError(error) {
+        return { hasError: true };
+      }
+
+      componentDidCatch(error, errorInfo) {
+        console.error('Error Boundary caught:', error, errorInfo);
+        this.setState({ error });
+      }
+
+      render() {
+        if (this.state.hasError) {
+          return (
+            <div style={{
+              padding: '40px',
+              textAlign: 'center',
+              backgroundColor: '#fee',
+              borderRadius: '8px',
+              margin: '20px'
+            }}>
+              <h1 style={{ color: '#c00' }}>😔 Component Crashed</h1>
+              <p>The Error Boundary caught the error!</p>
+              <button onClick={() => window.location.reload()} style={{
+                marginTop: '20px',
+                padding: '12px 24px',
+                backgroundColor: '#007bff',
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                cursor: 'pointer'
+              }}>
+                Reload Page
+              </button>
+            </div>
+          );
+        }
+
+        return this.props.children;
+      }
+    }
+
+    // ==================== API CLIENT ====================
+    class ApiClient {
+      constructor(baseURL, toast) {
+        this.baseURL = baseURL;
+        this.toast = toast;
+      }
+
+      async request(endpoint, options = {}) {
+        const url = `${this.baseURL}${endpoint}`;
+        
+        try {
+          const response = await fetch(url, options);
+          
+          if (!response.ok) {
+            const error = new Error('HTTP Error');
+            error.response = {
+              status: response.status,
+              data: await response.json().catch(() => ({ message: `HTTP ${response.status}` }))
+            };
+            throw error;
+          }
+
+          return await response.json();
+        } catch (error) {
+          const apiError = await handleApiError(error, { endpoint });
+
+          if (this.toast && shouldShowToUser(apiError)) {
+            this.toast.showError(apiError.message);
+          }
+
+          throw apiError;
+        }
+      }
+
+      get(endpoint) {
+        return this.request(endpoint, { method: 'GET' });
+      }
+    }
+
+    // ==================== USE API HOOK ====================
+    function useApi(baseURL = 'https://jsonplaceholder.typicode.com') {
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState(null);
+      const toast = useToast();
+
+      const apiClient = new ApiClient(baseURL, toast);
+
+      const execute = useCallback(async (requestFn) => {
+        setLoading(true);
+        setError(null);
+
+        try {
+          const result = await requestFn(apiClient);
+          return result;
+        } catch (err) {
+          setError(err);
+          throw err;
+        } finally {
+          setLoading(false);
+        }
+      }, []);
+
+      return { execute, loading, error };
+    }
+
+    // ==================== DEMO COMPONENT ====================
+    function ErrorHandlingDemo() {
+      const { execute, loading, error } = useApi();
+      const toast = useToast();
+      const [users, setUsers] = useState([]);
+      const [crashComponent, setCrashComponent] = useState(false);
+
+      useEffect(() => {
+        loadUsers();
+      }, []);
+
+      const loadUsers = async () => {
+        try {
+          const data = await execute(api => api.get('/users'));
+          setUsers(data.slice(0, 5));
+        } catch (err) {
+          console.log('Error in component:', err.type);
+        }
+      };
+
+      const handleSuccess = async () => {
+        try {
+          await execute(api => api.get('/users/1'));
+          toast.showSuccess('User loaded successfully!');
+        } catch (err) {}
+      };
+
+      const handle404 = () => execute(api => api.get('/users/999999')).catch(() => {});
+      const handle500 = () => execute(api => api.get('/invalid')).catch(() => {});
+      
+      const handleNetwork = async () => {
+        try {
+          await execute(() => Promise.reject({ code: 'ECONNREFUSED' }));
+        } catch (err) {}
+      };
+
+      if (crashComponent) {
+        throw new Error('Component crashed intentionally!');
+      }
+
+      return (
+        <div style={{ maxWidth: '1000px', margin: '0 auto', padding: '40px 20px' }}>
+          <h1>🛡️ Error Handling Demo</h1>
+          <p style={{ color: '#666', marginBottom: '40px' }}>
+            Centralized error handling with Error Boundaries and toast notifications
+          </p>
+
+          <div style={{ backgroundColor: '#f8f9fa', padding: '24px', borderRadius: '8px', marginBottom: '32px' }}>
+            <h2 style={{ marginTop: 0 }}>Test Error Scenarios</h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+              <button onClick={handleSuccess} disabled={loading} style={buttonStyle('#28a745', loading)}>
+                ✅ Success
+              </button>
+              <button onClick={handle404} disabled={loading} style={buttonStyle('#ffc107', loading)}>
+                🔍 404 Error
+              </button>
+              <button onClick={handle500} disabled={loading} style={buttonStyle('#dc3545', loading)}>
+                💥 500 Error
+              </button>
+              <button onClick={handleNetwork} disabled={loading} style={buttonStyle('#6c757d', loading)}>
+                🌐 Network Error
+              </button>
+              <button onClick={() => setCrashComponent(true)} style={buttonStyle('#e83e8c', false)}>
+                💣 Crash Component
+              </button>
+              <button onClick={loadUsers} disabled={loading} style={buttonStyle('#17a2b8', loading)}>
+                🔄 Reload Users
+              </button>
+            </div>
+          </div>
+
+          {loading && (
+            <div style={{ padding: '32px', textAlign: 'center', backgroundColor: '#e3f2fd', borderRadius: '8px', marginBottom: '32px' }}>
+              <div style={{ fontSize: '32px' }}>⏳</div>
+              <div style={{ color: '#1976d2', fontWeight: 'bold' }}>Loading...</div>
+            </div>
+          )}
+
+          {error && !loading && (
+            <div style={{ padding: '20px', backgroundColor: '#fff3cd', border: '1px solid #ffc107', borderRadius: '8px', marginBottom: '32px' }}>
+              <strong>Error Type:</strong> {error.type}<br/>
+              <span style={{ fontSize: '14px' }}>{error.message}</span>
+            </div>
+          )}
+
+          <div>
+            <h2>Users ({users.length})</h2>
+            <div style={{ display: 'grid', gap: '12px', marginTop: '16px' }}>
+              {users.map(user => (
+                <div key={user.id} style={{
+                  padding: '16px',
+                  backgroundColor: 'white',
+                  border: '1px solid #ddd',
+                  borderRadius: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '16px'
+                }}>
+                  <div style={{
+                    width: '48px',
+                    height: '48px',
+                    borderRadius: '50%',
+                    backgroundColor: '#007bff',
+                    color: 'white',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '20px',
+                    fontWeight: 'bold'
+                  }}>
+                    {user.name.charAt(0)}
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: 'bold' }}>{user.name}</div>
+                    <div style={{ fontSize: '14px', color: '#666' }}>{user.email}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginTop: '48px', padding: '24px', backgroundColor: '#e8f5e9', borderRadius: '8px' }}>
+            <h3 style={{ marginTop: 0, color: '#2e7d32' }}>✨ What's Happening</h3>
+            <ul style={{ color: '#1b5e20', lineHeight: '1.8' }}>
+              <li><strong>Error Boundary:</strong> Catches component crashes</li>
+              <li><strong>Centralized Handler:</strong> All API errors processed once</li>
+              <li><strong>Toast Notifications:</strong> Auto-displayed error messages</li>
+              <li><strong>No Duplicated Logic:</strong> Clean component code</li>
+            </ul>
+          </div>
+        </div>
+      );
+    }
+
+    function buttonStyle(color, loading) {
+      return {
+        padding: '12px 20px',
+        backgroundColor: color,
+        color: color === '#ffc107' ? '#000' : 'white',
+        border: 'none',
+        borderRadius: '4px',
+        cursor: loading ? 'not-allowed' : 'pointer',
+        fontSize: '14px',
+        opacity: loading ? 0.6 : 1
+      };
+    }
+
+    // ==================== APP ====================
+    function App() {
+      return (
+        <ErrorBoundary>
+          <ToastProvider>
+            <ErrorHandlingDemo />
+          </ToastProvider>
+        </ErrorBoundary>
+      );
+    }
+
+    // ==================== RENDER ====================
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>

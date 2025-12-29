@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>State Management Demo - E-Commerce</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/zustand@4.4.7/esm/index.mjs" type="module"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background-color: #f5f5f5;
+    }
+    
+    .state-indicator {
+      position: fixed;
+      bottom: 20px;
+      left: 20px;
+      background: white;
+      padding: 16px;
+      border-radius: 8px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+      font-size: 12px;
+      max-width: 300px;
+      z-index: 1001;
+    }
+    
+    .state-indicator h4 {
+      margin-bottom: 8px;
+      color: #007bff;
+    }
+    
+    .state-indicator div {
+      margin-bottom: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <div id="state-indicator" class="state-indicator"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, createContext, useContext } = React;
+
+    // ==================== SIMPLE ZUSTAND IMPLEMENTATION ====================
+    // Simplified version of Zustand for demo purposes
+    function create(createState) {
+      let state;
+      const listeners = new Set();
+      
+      const setState = (partial) => {
+        const nextState = typeof partial === 'function' ? partial(state) : partial;
+        state = { ...state, ...nextState };
+        listeners.forEach(listener => listener(state));
+      };
+      
+      const getState = () => state;
+      
+      const subscribe = (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      };
+      
+      const api = { setState, getState, subscribe };
+      state = createState(setState, getState, api);
+      
+      const useStore = (selector = s => s) => {
+        const [, forceUpdate] = useState({});
+        
+        useEffect(() => {
+          return subscribe(() => forceUpdate({}));
+        }, []);
+        
+        return selector(getState());
+      };
+      
+      return useStore;
+    }
+
+    // ==================== STORES ====================
+    const useCartStore = create((set, get) => ({
+      items: [],
+      
+      addItem: (product) => set((state) => {
+        const existing = state.items.find(item => item.id === product.id);
+        if (existing) {
+          return {
+            items: state.items.map(item =>
+              item.id === product.id
+                ? { ...item, quantity: item.quantity + 1 }
+                : item
+            )
+          };
+        }
+        return { items: [...state.items, { ...product, quantity: 1 }] };
+      }),
+      
+      removeItem: (id) => set((state) => ({
+        items: state.items.filter(item => item.id !== id)
+      })),
+      
+      updateQuantity: (id, qty) => set((state) => ({
+        items: state.items.map(item =>
+          item.id === id ? { ...item, quantity: qty } : item
+        )
+      })),
+      
+      clearCart: () => set({ items: [] }),
+      
+      get itemCount() {
+        return get().items.reduce((sum, item) => sum + item.quantity, 0);
+      },
+      
+      get total() {
+        return get().items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+      }
+    }));
+
+    const useThemeStore = create((set) => ({
+      theme: 'light',
+      toggleTheme: () => set((state) => ({
+        theme: state.theme === 'light' ? 'dark' : 'light'
+      }))
+    }));
+
+    // ==================== COMPONENTS ====================
+    function Header({ onCartClick }) {
+      const itemCount = useCartStore(state => state.itemCount);
+      const { theme, toggleTheme } = useThemeStore();
+      const isDark = theme === 'dark';
+      
+      return (
+        <header style={{
+          backgroundColor: isDark ? '#343a40' : '#007bff',
+          color: 'white',
+          padding: '16px 24px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center'
+        }}>
+          <h1 style={{ margin: 0, fontSize: '24px' }}>🛍️ E-Store Demo</h1>
+          
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+            <button onClick={toggleTheme} style={{
+              backgroundColor: 'transparent',
+              border: '2px solid white',
+              color: 'white',
+              padding: '8px 12px',
+              borderRadius: '4px',
+              cursor: 'pointer'
+            }}>
+              {isDark ? '☀️' : '🌙'}
+            </button>
+            
+            <button onClick={onCartClick} style={{
+              position: 'relative',
+              backgroundColor: 'transparent',
+              border: '2px solid white',
+              color: 'white',
+              padding: '8px 16px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              fontSize: '18px'
+            }}>
+              🛒
+              {itemCount > 0 && (
+                <span style={{
+                  position: 'absolute',
+                  top: '-8px',
+                  right: '-8px',
+                  backgroundColor: '#dc3545',
+                  color: 'white',
+                  borderRadius: '50%',
+                  width: '24px',
+                  height: '24px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '12px',
+                  fontWeight: 'bold'
+                }}>
+                  {itemCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </header>
+      );
+    }
+
+    function ProductCard({ product }) {
+      const [isHovered, setIsHovered] = useState(false);
+      const addItem = useCartStore(state => state.addItem);
+      
+      return (
+        <div style={{
+          border: '1px solid #ddd',
+          borderRadius: '8px',
+          padding: '16px',
+          backgroundColor: isHovered ? '#f8f9fa' : 'white',
+          transition: 'all 0.2s',
+          transform: isHovered ? 'translateY(-2px)' : 'none'
+        }}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}>
+          <img src={product.image} alt={product.title} style={{
+            width: '100%',
+            height: '150px',
+            objectFit: 'contain',
+            marginBottom: '12px'
+          }}/>
+          
+          <h3 style={{
+            fontSize: '14px',
+            marginBottom: '8px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap'
+          }}>
+            {product.title}
+          </h3>
+          
+          <div style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginTop: '12px'
+          }}>
+            <span style={{ fontSize: '18px', fontWeight: 'bold', color: '#28a745' }}>
+              ${product.price.toFixed(2)}
+            </span>
+            
+            <button onClick={() => addItem(product)} style={{
+              padding: '6px 12px',
+              backgroundColor: '#007bff',
+              color: 'white',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              fontSize: '12px'
+            }}>
+              Add to Cart
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    function ProductList() {
+      const [products, setProducts] = useState([]);
+      const [loading, setLoading] = useState(true);
+      
+      useEffect(() => {
+        fetch('https://fakestoreapi.com/products?limit=8')
+          .then(res => res.json())
+          .then(data => {
+            setProducts(data);
+            setLoading(false);
+          });
+      }, []);
+      
+      if (loading) {
+        return <div style={{ padding: '40px', textAlign: 'center' }}>
+          <div style={{ fontSize: '48px' }}>⏳</div>
+          <div>Loading products...</div>
+        </div>;
+      }
+      
+      return (
+        <div style={{ padding: '24px' }}>
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))',
+            gap: '16px'
+          }}>
+            {products.map(product => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function CartDrawer({ isOpen, onClose }) {
+      const items = useCartStore(state => state.items);
+      const total = useCartStore(state => state.total);
+      const removeItem = useCartStore(state => state.removeItem);
+      const updateQuantity = useCartStore(state => state.updateQuantity);
+      const clearCart = useCartStore(state => state.clearCart);
+      
+      if (!isOpen) return null;
+      
+      return (
+        <>
+          <div onClick={onClose} style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.5)',
+            zIndex: 999
+          }}/>
+          
+          <div style={{
+            position: 'fixed',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            width: '350px',
+            backgroundColor: 'white',
+            zIndex: 1000,
+            display: 'flex',
+            flexDirection: 'column'
+          }}>
+            <div style={{
+              padding: '20px',
+              borderBottom: '1px solid #ddd',
+              display: 'flex',
+              justifyContent: 'space-between'
+            }}>
+              <h2 style={{ margin: 0 }}>🛒 Cart</h2>
+              <button onClick={onClose} style={{
+                background: 'transparent',
+                border: 'none',
+                fontSize: '24px',
+                cursor: 'pointer'
+              }}>×</button>
+            </div>
+            
+            <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
+              {items.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '40px', color: '#666' }}>
+                  <div style={{ fontSize: '48px' }}>🛒</div>
+                  <p>Your cart is empty</p>
+                </div>
+              ) : (
+                items.map(item => (
+                  <div key={item.id} style={{
+                    display: 'flex',
+                    gap: '12px',
+                    marginBottom: '12px',
+                    padding: '12px',
+                    border: '1px solid #ddd',
+                    borderRadius: '8px'
+                  }}>
+                    <img src={item.image} style={{
+                      width: '50px',
+                      height: '50px',
+                      objectFit: 'contain'
+                    }}/>
+                    
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: '12px', fontWeight: 'bold', marginBottom: '4px' }}>
+                        {item.title.substring(0, 30)}...
+                      </div>
+                      <div style={{ fontSize: '14px', color: '#28a745', fontWeight: 'bold' }}>
+                        ${(item.price * item.quantity).toFixed(2)}
+                      </div>
+                      
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
+                        <button onClick={() => updateQuantity(item.id, item.quantity - 1)} style={{
+                          width: '20px',
+                          height: '20px',
+                          border: '1px solid #ddd',
+                          backgroundColor: 'white',
+                          cursor: 'pointer',
+                          fontSize: '12px'
+                        }}>-</button>
+                        <span style={{ fontSize: '12px' }}>{item.quantity}</span>
+                        <button onClick={() => updateQuantity(item.id, item.quantity + 1)} style={{
+                          width: '20px',
+                          height: '20px',
+                          border: '1px solid #ddd',
+                          backgroundColor: 'white',
+                          cursor: 'pointer',
+                          fontSize: '12px'
+                        }}>+</button>
+                        
+                        <button onClick={() => removeItem(item.id)} style={{
+                          marginLeft: 'auto',
+                          padding: '4px 8px',
+                          backgroundColor: '#dc3545',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          fontSize: '10px'
+                        }}>Remove</button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            
+            {items.length > 0 && (
+              <div style={{
+                padding: '16px',
+                borderTop: '1px solid #ddd',
+                backgroundColor: '#f8f9fa'
+              }}>
+                <button onClick={clearCart} style={{
+                  width: '100%',
+                  padding: '8px',
+                  backgroundColor: '#6c757d',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  marginBottom: '12px'
+                }}>Clear Cart</button>
+                
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  marginBottom: '12px',
+                  fontSize: '16px',
+                  fontWeight: 'bold'
+                }}>
+                  <span>Total:</span>
+                  <span>${total.toFixed(2)}</span>
+                </div>
+                
+                <button style={{
+                  width: '100%',
+                  padding: '10px',
+                  backgroundColor: '#28a745',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '4px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold'
+                }}>Checkout</button>
+              </div>
+            )}
+          </div>
+        </>
+      );
+    }
+
+    function StateIndicator() {
+      const items = useCartStore(state => state.items);
+      const itemCount = useCartStore(state => state.itemCount);
+      const total = useCartStore(state => state.total);
+      const theme = useThemeStore(state => state.theme);
+      
+      return (
+        <div>
+          <h4>📊 State Dashboard</h4>
+          <div><strong>Theme (Global):</strong> {theme}</div>
+          <div><strong>Cart Items (Global):</strong> {itemCount}</div>
+          <div><strong>Cart Total (Global):</strong> ${total.toFixed(2)}</div>
+          <div style={{ marginTop: '8px', fontSize: '10px', color: '#666' }}>
+            Products loaded from API (Server State)<br/>
+            Hover effects use Local State
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [cartOpen, setCartOpen] = useState(false);
+      
+      return (
+        <div>
+          <Header onCartClick={() => setCartOpen(true)} />
+          <ProductList />
+          <CartDrawer isOpen={cartOpen} onClose={() => setCartOpen(false)} />
+          <StateIndicator />
+        </div>
+      );
+    }
+
+    // Render
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
